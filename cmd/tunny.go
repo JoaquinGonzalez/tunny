@@ -15,6 +15,7 @@ type config struct {
 	serverMode bool
 	tunnelHost string
 	tunnelPort int
+	url string
 }
 
 type server struct {
@@ -132,6 +133,7 @@ func main() {
 	flags.BoolVar(&cfg.serverMode, "server", false, "server mode")
 	flags.StringVar(&cfg.tunnelHost, "tunnel-host", "", "Tunnel server host")
 	flags.IntVar(&cfg.tunnelPort, "tunnel-port", 0, "Tunnel server port")
+	flags.StringVar(&cfg.url, "url", "", "Tunneling receiver")
 	err := flags.Parse(os.Args[1:])
 	if err != nil {
 		panic(err)
@@ -151,6 +153,10 @@ func main() {
 		}
 		if cfg.tunnelPort <= 0 {
 			fmt.Fprint(os.Stderr, "error: missing or invalid tunnel port\n")
+			os.Exit(1)
+		}
+		if cfg.url == "" {
+			fmt.Fprint(os.Stderr, "error: missing tunnel receiver url\n")
 			os.Exit(1)
 		}
 	}
@@ -191,7 +197,7 @@ func main() {
 						conn.Close()
 						panic(err)
 					}
-					pc, err := net.Dial("tcp", ":4173")
+					pc, err := net.Dial("tcp", cfg.url)
 					if err != nil {
 						nc.Close()
 						panic(err)
