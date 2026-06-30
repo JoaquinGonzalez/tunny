@@ -13,6 +13,8 @@ import (
 type config struct {
 	clientMode bool
 	serverMode bool
+	tunnelHost string
+	tunnelPort int
 }
 
 type server struct {
@@ -128,6 +130,8 @@ func main() {
 	flags := flag.NewFlagSet("main", flag.ContinueOnError)
 	flags.BoolVar(&cfg.clientMode, "client", false, "client mode")
 	flags.BoolVar(&cfg.serverMode, "server", false, "server mode")
+	flags.StringVar(&cfg.tunnelHost, "tunnel-host", "", "Tunnel server host")
+	flags.IntVar(&cfg.tunnelPort, "tunnel-port", 0, "Tunnel server port")
 	err := flags.Parse(os.Args[1:])
 	if err != nil {
 		panic(err)
@@ -141,7 +145,18 @@ func main() {
 		os.Exit(1)
 	}
 	if cfg.clientMode {
-		conn, err := net.Dial("tcp", "fubit.co:8888")
+		if cfg.tunnelHost == "" {
+			fmt.Fprint(os.Stderr, "error: missing tunnel host\n")
+			os.Exit(1)
+		}
+		if cfg.tunnelPort <= 0 {
+			fmt.Fprint(os.Stderr, "error: missing or invalid tunnel port\n")
+			os.Exit(1)
+		}
+	}
+	if cfg.clientMode {
+		hostUrl := fmt.Sprintf("%s:%d", cfg.tunnelHost, cfg.tunnelPort)
+		conn, err := net.Dial("tcp", hostUrl)
 		if err != nil {
 			panic(err)
 		}
@@ -171,7 +186,7 @@ func main() {
 			}
 			if buf[3] == 0x1 {
 				go func() {
-					nc, err := net.Dial("tcp", "fubit.co:8888")
+					nc, err := net.Dial("tcp", hostUrl)
 					if err != nil {
 						conn.Close()
 						panic(err)
