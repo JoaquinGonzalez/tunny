@@ -15,6 +15,113 @@ type config struct {
 	serverMode bool
 }
 
+type server struct {
+	l net.Listener
+	clientConn net.Conn
+	connpool []*poolEntry
+	port int
+	host string
+	mu sync.Mutex
+}
+
+func (s *server) listen() error {
+	l, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.host, s.port))
+	if err != nil {
+		return err
+	}
+	s.l = l
+	s.connpool = make([]*poolEntry, 0)
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			panic(err)
+		}
+		go s.handleConn(conn)
+	}
+}
+
+func (s *server) handleConn(c net.Conn) {
+}
+
+type header struct {
+	kind byte
+	action byte
+	id int
+	error int16
+}
+
+var (
+	errInvalidSignature = errors.New("invalid signature")
+	errNotClientKind = errors.New("not of client kind")
+	errNotServerKind = errors.New("not of server kind")
+	errInvalidKind = errors.New("not a valid kind")
+	errUnknownAction = errors.New("action not recognized")
+)
+
+func readHeader(r io.Reader, h *header) error {
+	buf := make([]byte, 16)
+	_, err := io.ReadAtLeast(r, buf, 10)
+	if err != nil {
+		return err
+	}
+	if !(buf[0] == 0xea && buf[1] == 0xbd) {
+		return errInvalidSignature
+	}
+	h.kind = buf[2]
+	if !(h.kind == 0x1 || h.kind == 0x2) {
+		return errInvalidKind
+	}
+	h.action = buf[3]
+	h.id = int(buf[7]) >> 24 | int(buf[6]) >> 16 | int(buf[5]) >> 8 | int(buf[4])
+	h.error = int16(buf[9]) >> 8 | int16(buf[8])
+	return nil
+}
+
+type poolEntry struct {
+	clientConn net.Conn
+	tunnelConn net.Conn
+}
+
+type tunnel struct {
+	a net.Conn
+	b net.Conn
+	wg sync.WaitGroup
+	s chan bool
+}
+
+func (t *tunnel) tunnel() {
+	go t.pump(t.a, t.b)
+	go t.pump(t.b, t.a)
+	<-t.s
+	t.wg.Wait()
+}
+
+func (t *tunnel) pump(a net.Conn, b net.Conn) {
+	t.wg.Add(1)
+	buf := make([]byte, 4096)
+	for {
+		select {
+		case <-t.s:
+			t.wg.Done()
+			a.Close()
+			return
+		default:
+			n, err := a.Read(buf)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					t.s <- true
+					return
+				}
+				panic(err)
+			}
+			_, err = b.Write(buf[:n])
+			if err != nil {
+				panic(err)
+			}
+		}
+	}
+}
+
 var cfg config
 
 func main() {
@@ -34,7 +141,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cfg.clientMode {
-		conn, err := net.Dial("tcp", ":8888")
+		conn, err := net.Dial("tcp", "fubit.co:8888")
 		if err != nil {
 			panic(err)
 		}
@@ -64,12 +171,12 @@ func main() {
 			}
 			if buf[3] == 0x1 {
 				go func() {
-					nc, err := net.Dial("tcp", ":8888")
+					nc, err := net.Dial("tcp", "fubit.co:8888")
 					if err != nil {
 						conn.Close()
 						panic(err)
 					}
-					pc, err := net.Dial("tcp", ":3000")
+					pc, err := net.Dial("tcp", ":4173")
 					if err != nil {
 						nc.Close()
 						panic(err)
@@ -80,58 +187,11 @@ func main() {
 					if err != nil {
 						panic(err)
 					}
-					shutdown := make(chan bool)
-					var wg sync.WaitGroup
-					go func(t net.Conn, p net.Conn, s chan bool) {
-						buf := make([]byte, 4096)
-						for {
-							select {
-							case <-s:
-								wg.Done()
-								t.Close()
-								return
-							default:
-								n, err := t.Read(buf)
-								if err != nil {
-									if errors.Is(err, io.EOF) {
-										s <- true
-										return
-									}
-									panic(err)
-								}
-								_, err = p.Write(buf[:n])
-								if err != nil {
-									panic(err)
-								}
-							}
-						}
-					}(nc, pc, shutdown)
-					go func(t net.Conn, p net.Conn, s chan bool) {
-						buf := make([]byte, 4096)
-						for {
-							select {
-							case <-s:
-								wg.Done()
-								p.Close()
-								return
-							default:
-								n, err := p.Read(buf)
-								if err != nil {
-									if errors.Is(err, io.EOF) {
-										s <- true
-										return
-									}
-									panic(err)
-								}
-								_, err = t.Write(buf[:n])
-								if err != nil {
-									panic(err)
-								}
-							}
-						}
-					}(nc, pc, shutdown)
-					<-shutdown
-					wg.Wait()
+					t := tunnel{
+						a: nc,
+						b: pc,
+					}
+					t.tunnel()
 				}()
 			} else {
 				conn.Close()
@@ -234,59 +294,12 @@ func main() {
 					entry := connpool[id - 1]
 					entry.clientConn = c
 					connpoolmu.Unlock()
-					shutdown := make(chan bool)
-					var wg sync.WaitGroup
 					fmt.Printf("recieved tunnel for connection id: %d\n", id)
-					go func(t net.Conn, p net.Conn, s chan bool) {
-						buf := make([]byte, 4096)
-						for {
-							select {
-							case <-s:
-								wg.Done()
-								t.Close()
-								return
-							default:
-								n, err := t.Read(buf)
-								if err != nil {
-									if errors.Is(err, io.EOF) {
-										s <- true
-										return
-									}
-									panic(err)
-								}
-								_, err = p.Write(buf[:n])
-								if err != nil {
-									panic(err)
-								}
-							}
-						}
-					}(entry.tunnelConn, entry.clientConn, shutdown)
-					go func(t net.Conn, p net.Conn, s chan bool) {
-						buf := make([]byte, 4096)
-						for {
-							select {
-							case <-s:
-								wg.Done()
-								p.Close()
-								return
-							default:
-								n, err := p.Read(buf)
-								if err != nil {
-									if errors.Is(err, io.EOF) {
-										s <- true
-										return
-									}
-									panic(err)
-								}
-								_, err = t.Write(buf[:n])
-								if err != nil {
-									panic(err)
-								}
-							}
-						}
-					}(entry.tunnelConn, entry.clientConn, shutdown)
-					<-shutdown
-					wg.Wait()
+					t := &tunnel{
+						a: entry.tunnelConn,
+						b: entry.clientConn,
+					}
+					t.tunnel()
 					fmt.Printf("shutdown connection id: %d\n", id)
 				} else {
 					c.Write([]byte("invalid header id"))
